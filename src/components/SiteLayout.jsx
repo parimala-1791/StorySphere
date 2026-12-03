@@ -14,6 +14,7 @@ export function SiteLayout() {
   const { authCallback, session, isLoading, signOut } = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
+  const isWritingPage = location.pathname.startsWith('/write')
   const [adminCheck, setAdminCheck] = useState({ userId: '', isAdmin: false, error: '' })
   const userId = session?.user?.id || ''
   const handledCallback = useRef('')
@@ -91,32 +92,33 @@ export function SiteLayout() {
   }
 
   return (
-    <div className="site-shell">
+    <div className={`site-shell${isWritingPage ? ' site-shell--writing' : ''}`}>
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
-      <header className="site-header">
-        <Link
-          aria-label="Story Sphere home"
-          className="site-header__brand"
-          onClick={closeMenu}
-          to="/"
-        >
-          <BrandMark />
-        </Link>
-        <button
-          aria-expanded={menuOpen}
-          aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-          className="menu-toggle"
-          onClick={() => setMenuOpen((isOpen) => !isOpen)}
-          type="button"
-        >
-          {menuOpen ? <X size={21} /> : <Menu size={21} />}
-        </button>
-        <nav
-          aria-label="Main navigation"
-          className={`site-nav${menuOpen ? ' site-nav--open' : ''}`}
-        >
+      {!isWritingPage && (
+        <header className="site-header">
+          <Link
+            aria-label="Story Sphere home"
+            className="site-header__brand"
+            onClick={closeMenu}
+            to="/"
+          >
+            <BrandMark />
+          </Link>
+          <button
+            aria-expanded={menuOpen}
+            aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            className="menu-toggle"
+            onClick={() => setMenuOpen((isOpen) => !isOpen)}
+            type="button"
+          >
+            {menuOpen ? <X size={21} /> : <Menu size={21} />}
+          </button>
+          <nav
+            aria-label="Main navigation"
+            className={`site-nav${menuOpen ? ' site-nav--open' : ''}`}
+          >
           <NavLink
             className={({ isActive }) =>
               `site-nav__link${isActive ? ' site-nav__link--active' : ''}`
@@ -189,8 +191,9 @@ export function SiteLayout() {
           <Link className="button button--small" onClick={closeMenu} to="/write">
             Start writing
           </Link>
-        </nav>
-      </header>
+          </nav>
+        </header>
+      )}
 
       <main id="main-content">
         {!isSupabaseConfigured && (
@@ -215,13 +218,17 @@ export function SiteLayout() {
         <Outlet />
       </main>
 
-      <footer className="site-footer">
-        <Link aria-label="Story Sphere home" className="site-footer__brand" to="/">
-          <BrandMark />
-          <span>Every voice has a place here.</span>
-        </Link>
-        <span className="site-footer__copyright">A community for the stories we carry.</span>
-      </footer>
+      {!isWritingPage && (
+        <footer className="site-footer">
+          <Link aria-label="Story Sphere home" className="site-footer__brand" to="/">
+            <BrandMark />
+            <span>Every voice has a place here.</span>
+          </Link>
+          <span className="site-footer__copyright">
+            A community for the stories we carry.
+          </span>
+        </footer>
+      )}
     </div>
   )
 }

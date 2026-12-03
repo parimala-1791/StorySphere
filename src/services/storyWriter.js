@@ -7,6 +7,7 @@ export const STORY_COVER_TYPES = {
   'image/png': 'png',
   'image/webp': 'webp',
 }
+export const STORY_INLINE_IMAGE_LIMIT = 10 * 1024 * 1024
 
 const STORY_FIELDS =
   'id, author_id, category_id, title, slug, excerpt, content, cover_path, status, published_at, created_at, updated_at'
@@ -174,6 +175,34 @@ export async function uploadWriterCover(userId, storyId, file) {
   }
 
   return path
+}
+
+export async function uploadWriterImage(userId, file) {
+  const extension = STORY_COVER_TYPES[file.type]
+  if (!userId || !extension || file.size > STORY_INLINE_IMAGE_LIMIT) {
+    throw new Error('Choose an AVIF, JPEG, PNG, or WebP image no larger than 10 MB.')
+  }
+
+  const path = `${userId}/${crypto.randomUUID()}.${extension}`
+  const supabase = getSupabaseClient()
+  const { error } = await supabase.storage
+    .from('story-images')
+    .upload(path, file, {
+      cacheControl: '31536000',
+      contentType: file.type,
+      upsert: false,
+    })
+
+  if (error) {
+    throw new Error(`Inline image upload failed: ${error.message}`)
+  }
+
+  const { data } = supabase.storage.from('story-images').getPublicUrl(path)
+  if (!data?.publicUrl) {
+    throw new Error('The inline image was uploaded, but its public URL was unavailable.')
+  }
+
+  return data.publicUrl
 }
 
 export async function updateWriterStory(storyId, userId, values) {

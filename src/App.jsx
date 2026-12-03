@@ -27,8 +27,7 @@ function App() {
         <Route path="/sign-up" element={<AuthPage mode="sign-up" />} />
         <Route element={<RequireAuth />}>
           <Route path="/account" element={<AccountPage />} />
-          <Route path="/write" element={<WritingPage key="new-story" />} />
-          <Route path="/write/:slug" element={<WritingPage key="edit-story" />} />
+          <Route path="/write/:slug?" element={<WritingPage />} />
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route element={<RequireAdmin />}>
             <Route path="/admin" element={<AdminPage />} />

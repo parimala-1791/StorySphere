@@ -1,53 +1,84 @@
-import { useEffect, useRef, useState } from 'react'
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   ArrowLeft,
   ArrowUpRight,
-  BookOpen,
   Check,
+  ChevronDown,
+  Clock3,
   Eye,
-  ImagePlus,
+  Focus,
+  Globe2,
   LoaderCircle,
+  MoreHorizontal,
+  PencilLine,
+  Redo2,
   Save,
   Send,
+  Tag,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
+import { BrandMark } from '../components/BrandMark.jsx'
+import RichTextEditor from '../components/RichTextEditor.jsx'
+import { prepareStoryHtml } from '../lib/storyContent.js'
 import {
   createWriterDraft,
   deleteWriterStory,
   fetchWriterStory,
   fetchWritingOptions,
-  removeWriterCover,
-  STORY_COVER_LIMIT,
-  STORY_COVER_TYPES,
   syncWriterStoryCategories,
   syncWriterStoryTags,
   updateWriterStory,
-  uploadWriterCover,
 } from '../services/storyWriter.js'
+
+const EMPTY_LIST = []
 
 function errorText(error) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
 }
 
-function slugFromFileName(fileName) {
-  return fileName.replace(/\.[^.]+$/, '')
+function wordCount(value) {
+  const plainText = value
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .trim()
+
+  return plainText.split(/\s+/).filter(Boolean).length
 }
 
-function wordCount(value) {
-  return value.trim().split(/\s+/).filter(Boolean).length
+function writerSignature(fields, categoryIds, tagIds) {
+  return JSON.stringify([
+    fields.title,
+    fields.excerpt,
+    fields.content,
+    categoryIds,
+    tagIds,
+  ])
 }
 
 function formatDate(value) {
   if (!value) {
     return ''
   }
+
   const date = new Date(value)
+
   if (Number.isNaN(date.getTime())) {
     return ''
   }
+
   return new Intl.DateTimeFormat('en', {
     month: 'long',
     day: 'numeric',
@@ -55,81 +86,131 @@ function formatDate(value) {
   }).format(date)
 }
 
-function WritingCover({ url, title, compact = false }) {
-  const [failed, setFailed] = useState(false)
-
-  if (url && !failed) {
-    return (
-      <img
-        alt={title ? `Cover for ${title}` : 'Story cover preview'}
-        className={`writing-cover-image${compact ? ' writing-cover-image--compact' : ''}`}
-        onError={() => setFailed(true)}
-        src={url}
-      />
-    )
-  }
-
-  return (
-    <div className={`writing-cover-empty${compact ? ' writing-cover-empty--compact' : ''}`}>
-      <BookOpen aria-hidden="true" size={compact ? 25 : 34} />
-      <span>{failed ? 'Cover preview unavailable' : 'Your cover will appear here'}</span>
-    </div>
-  )
-}
-
 export function WritingPage() {
   const { slug } = useParams()
   const location = useLocation()
   const navigate = useNavigate()
   const { user } = useAuth()
+
   const [optionsAttempt, setOptionsAttempt] = useState(0)
+
   const [optionsResult, setOptionsResult] = useState({
     attempt: -1,
     categories: [],
     tags: [],
     error: '',
   })
+
   const optionsLoading = optionsResult.attempt !== optionsAttempt
-  const categories = optionsLoading ? [] : optionsResult.categories
-  const tags = optionsLoading ? [] : optionsResult.tags
+  const categories = optionsLoading ? EMPTY_LIST : optionsResult.categories
+  const tags = optionsLoading ? EMPTY_LIST : optionsResult.tags
   const optionsError = optionsLoading ? '' : optionsResult.error
-  const [storyResult, setStoryResult] = useState({ slug: '', story: null, error: '' })
+
+  const [storyResult, setStoryResult] = useState({
+    slug: '',
+    story: null,
+    error: '',
+  })
+
   const [createdStory, setCreatedStory] = useState(null)
+
   const isLoadingStory = Boolean(slug) && storyResult.slug !== slug
+
   const story =
     slug && !isLoadingStory ? storyResult.story : slug ? null : createdStory
+
   const storyError = slug && !isLoadingStory ? storyResult.error : ''
-  const categoryChoices = [
-    ...categories,
-    ...(story?.categories || []).filter(
-      (assignedCategory) =>
-        !categories.some((category) => category.id === assignedCategory.id),
-    ),
-  ]
+
+  const categoryChoices = useMemo(
+    () => [
+      ...categories,
+      ...(story?.categories || []).filter(
+        (assignedCategory) =>
+          !categories.some((category) => category.id === assignedCategory.id),
+      ),
+    ],
+    [categories, story?.categories],
+  )
+
   const [fields, setFields] = useState({
     title: '',
     excerpt: '',
     content: '',
   })
+
   const [selectedCategoryIds, setSelectedCategoryIds] = useState([])
   const [selectedTagIds, setSelectedTagIds] = useState([])
-  const [coverFile, setCoverFile] = useState(null)
-  const [coverPreview, setCoverPreview] = useState('')
-  const [existingCoverUrl, setExistingCoverUrl] = useState('')
-  const [removeCover, setRemoveCover] = useState(false)
+
   const [showPreview, setShowPreview] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
+  const [subtitleExpanded, setSubtitleExpanded] = useState(false)
+  const [categoryPanelOpen, setCategoryPanelOpen] = useState(false)
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const [moreMenuView, setMoreMenuView] = useState('root')
+  const [editorInstanceVersion, setEditorInstanceVersion] = useState(0)
+  const [autoSaveStatus, setAutoSaveStatus] = useState('saved')
+
   const [saveMessage, setSaveMessage] = useState(
     () => location.state?.writerNotice || null,
   )
+
   const [isSaving, setIsSaving] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
   const [deletedMessage, setDeletedMessage] = useState('')
-  const coverPreviewRef = useRef('')
+
+  const saveInFlightRef = useRef(false)
+  const editorRef = useRef(null)
+  const moreMenuRef = useRef(null)
+  const lastSavedSignatureRef = useRef(writerSignature(fields, [], []))
+  const lastAutoAttemptSignatureRef = useRef('')
 
   const wordTotal = wordCount(fields.content)
-  const coverUrl = coverPreview || (removeCover ? '' : existingCoverUrl)
-  const canSave = !isSaving && !isDeleting && !optionsLoading && !optionsError && !isLoadingStory
 
+  const canSave =
+    !isSaving &&
+    !isDeleting &&
+    !optionsLoading &&
+    !optionsError &&
+    !isLoadingStory
+
+  const currentSignature = writerSignature(
+    fields,
+    selectedCategoryIds,
+    selectedTagIds,
+  )
+  const currentSignatureRef = useRef(currentSignature)
+  useLayoutEffect(() => {
+    currentSignatureRef.current = currentSignature
+  }, [currentSignature])
+
+  useEffect(() => {
+    if (!moreMenuOpen) return undefined
+
+    function handlePointerDown(event) {
+      if (!moreMenuRef.current?.contains(event.target)) {
+        setMoreMenuOpen(false)
+        setMoreMenuView('root')
+      }
+    }
+
+    function handleKeyDown(event) {
+      if (event.key !== 'Escape') return
+      if (moreMenuView !== 'root') {
+        setMoreMenuView('root')
+      } else {
+        setMoreMenuOpen(false)
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [moreMenuOpen, moreMenuView])
+
+  // Load categories and tags.
   useEffect(() => {
     let active = true
 
@@ -160,6 +241,7 @@ export function WritingPage() {
     }
   }, [optionsAttempt])
 
+  // Load an existing draft or published story.
   useEffect(() => {
     if (
       !slug ||
@@ -169,11 +251,13 @@ export function WritingPage() {
     }
 
     let active = true
+
     fetchWriterStory(slug, user.id)
       .then((loadedStory) => {
         if (!active) {
           return
         }
+
         if (!loadedStory) {
           setStoryResult({
             slug,
@@ -183,26 +267,37 @@ export function WritingPage() {
           return
         }
 
-        setStoryResult({ slug, story: loadedStory, error: '' })
-        setFields({
+        setStoryResult({
+          slug,
+          story: loadedStory,
+          error: '',
+        })
+
+        const loadedFields = {
           title: loadedStory.title,
           excerpt: loadedStory.excerpt,
           content: loadedStory.content,
-        })
+        }
+        setFields(loadedFields)
+        setSubtitleExpanded(Boolean(loadedStory.excerpt))
+
         setSelectedCategoryIds(loadedStory.category_ids)
         setSelectedTagIds(loadedStory.tag_ids)
-        setExistingCoverUrl(loadedStory.cover_url)
-        setCoverFile(null)
-        setRemoveCover(false)
-        if (coverPreviewRef.current) {
-          URL.revokeObjectURL(coverPreviewRef.current)
-          coverPreviewRef.current = ''
-        }
-        setCoverPreview('')
+        lastSavedSignatureRef.current = writerSignature(
+          loadedFields,
+          loadedStory.category_ids,
+          loadedStory.tag_ids,
+        )
+        lastAutoAttemptSignatureRef.current = ''
+        setAutoSaveStatus('saved')
       })
       .catch((error) => {
         if (active) {
-          setStoryResult({ slug, story: null, error: errorText(error) })
+          setStoryResult({
+            slug,
+            story: null,
+            error: errorText(error),
+          })
         }
       })
 
@@ -211,101 +306,81 @@ export function WritingPage() {
     }
   }, [slug, storyResult, user.id])
 
-  useEffect(
-    () => () => {
-      if (coverPreviewRef.current) {
-        URL.revokeObjectURL(coverPreviewRef.current)
-      }
-    },
-    [],
-  )
-
   function updateField(name, value) {
-    setFields((current) => ({ ...current, [name]: value }))
+    if (fields[name] === value) return
+
+    lastAutoAttemptSignatureRef.current = ''
+    setAutoSaveStatus('pending')
+    setFields((current) => ({
+      ...current,
+      [name]: value,
+    }))
+
     setSaveMessage(null)
-  }
-
-  function handleCoverChange(event) {
-    const file = event.target.files?.[0]
-    setSaveMessage(null)
-
-    if (!file) {
-      return
-    }
-
-    if (!STORY_COVER_TYPES[file.type]) {
-      setSaveMessage({
-        type: 'error',
-        text: 'Choose an AVIF, JPEG, PNG, or WebP cover image.',
-      })
-      event.target.value = ''
-      return
-    }
-    if (file.size > STORY_COVER_LIMIT) {
-      setSaveMessage({
-        type: 'error',
-        text: 'Story cover images must be 5 MB or smaller.',
-      })
-      event.target.value = ''
-      return
-    }
-
-    if (coverPreviewRef.current) {
-      URL.revokeObjectURL(coverPreviewRef.current)
-      coverPreviewRef.current = ''
-    }
-    setCoverFile(file)
-    setRemoveCover(false)
-    coverPreviewRef.current = URL.createObjectURL(file)
-    setCoverPreview(coverPreviewRef.current)
   }
 
   function toggleTag(tagId) {
+    lastAutoAttemptSignatureRef.current = ''
+    setAutoSaveStatus('pending')
     setSelectedTagIds((current) =>
       current.includes(tagId)
         ? current.filter((value) => value !== tagId)
         : [...current, tagId],
     )
+
     setSaveMessage(null)
   }
 
   function toggleCategory(categoryId) {
+    lastAutoAttemptSignatureRef.current = ''
+    setAutoSaveStatus('pending')
     setSelectedCategoryIds((current) =>
       current.includes(categoryId)
         ? current.filter((value) => value !== categoryId)
         : [...current, categoryId],
     )
+
     setSaveMessage(null)
   }
 
-  async function handleSave(targetStatus) {
-    setSaveMessage(null)
+  const handleSave = useCallback(async (targetStatus, { silent = false } = {}) => {
+    if (saveInFlightRef.current) {
+      return
+    }
 
     const title = fields.title.trim()
     const excerpt = fields.excerpt.trim()
     const content = fields.content.trim()
+
     if (!title || title.length > 160) {
       setSaveMessage({
         type: 'error',
         text: 'Enter a story title using 1 to 160 characters.',
       })
+      setAutoSaveStatus('error')
       return
     }
+
     if (excerpt.length > 500) {
       setSaveMessage({
         type: 'error',
         text: 'The story summary must be 500 characters or fewer.',
       })
+      setAutoSaveStatus('error')
       return
     }
+
     if (targetStatus === 'published' && !content) {
       setSaveMessage({
         type: 'error',
         text: 'Add your story text before publishing.',
       })
+      setAutoSaveStatus('error')
       return
     }
+
     const existingCategoryIds = story?.category_ids || []
+
     if (
       selectedCategoryIds.some(
         (categoryId) =>
@@ -317,31 +392,43 @@ export function WritingPage() {
         type: 'error',
         text: 'Choose active categories or keep the existing inactive assignments.',
       })
+      setAutoSaveStatus('error')
       return
     }
+
     if (selectedTagIds.some((tagId) => !tags.some((tag) => tag.id === tagId))) {
       setSaveMessage({
         type: 'error',
         text: 'One or more selected tags are no longer available. Review your tag choices.',
       })
+      setAutoSaveStatus('error')
       return
     }
 
+    saveInFlightRef.current = true
+    setAutoSaveStatus('saving')
+    if (!silent) {
+      setSaveMessage(null)
+    }
     setIsSaving(true)
+
     const isNewStory = !slug
     let savedStory = story
     let storySaved = false
-    let uploadedPath = ''
-    let coverAttached = false
-    let cleanupNotice = ''
-    const oldCoverPath = story?.cover_path || ''
+    const categoryIds = [...selectedCategoryIds]
+    const tagIds = [...selectedTagIds]
+
     const values = {
       title,
       excerpt,
       content: fields.content,
-      categoryIds: selectedCategoryIds,
+      categoryIds,
     }
-
+    const savedSignature = writerSignature(
+      { title, excerpt, content: fields.content },
+      categoryIds,
+      tagIds,
+    )
     try {
       if (!savedStory) {
         savedStory = await createWriterDraft(user.id, values)
@@ -349,22 +436,17 @@ export function WritingPage() {
         setCreatedStory(savedStory)
       }
 
-      if (coverFile) {
-        uploadedPath = await uploadWriterCover(user.id, savedStory.id, coverFile)
-      }
+      const nextCoverPath = savedStory.cover_path || story?.cover_path || null
 
-      const nextCoverPath = removeCover
-        ? null
-        : uploadedPath || savedStory.cover_path || null
-
-      if (story || uploadedPath || removeCover) {
+      if (story) {
         savedStory = await updateWriterStory(savedStory.id, user.id, {
           ...values,
-          status: isNewStory ? 'draft' : targetStatus,
+          status: targetStatus,
           coverPath: nextCoverPath,
         })
+
         storySaved = true
-        coverAttached = Boolean(uploadedPath)
+
         if (isNewStory) {
           setCreatedStory(savedStory)
         } else {
@@ -373,46 +455,37 @@ export function WritingPage() {
             categories: story.categories,
             category_ids: story.category_ids,
           }
-          setStoryResult({ slug: savedStory.slug, story: savedStory, error: '' })
-        }
-        if (uploadedPath) {
-          setExistingCoverUrl(coverPreview)
-          setCoverFile(null)
-          setCoverPreview('')
+
+          setStoryResult({
+            slug: savedStory.slug,
+            story: savedStory,
+            error: '',
+          })
         }
       }
 
-      if ((removeCover || uploadedPath) && oldCoverPath) {
-        if (removeCover) {
-          setExistingCoverUrl('')
-          setRemoveCover(false)
-        }
-        try {
-          await removeWriterCover(oldCoverPath)
-        } catch (error) {
-          cleanupNotice = ` The previous cover could not be removed: ${errorText(error)}`
-        }
-      } else if (removeCover) {
-        setExistingCoverUrl('')
-        setRemoveCover(false)
-      }
+      await syncWriterStoryCategories(savedStory.id, categoryIds)
 
-      await syncWriterStoryCategories(savedStory.id, selectedCategoryIds)
       savedStory = {
         ...savedStory,
-        category_id: selectedCategoryIds[0] || null,
-        category_ids: selectedCategoryIds,
+        category_id: categoryIds[0] || null,
+        category_ids: categoryIds,
         categories: categoryChoices.filter((category) =>
-          selectedCategoryIds.includes(category.id),
+          categoryIds.includes(category.id),
         ),
       }
+
       if (isNewStory) {
         setCreatedStory(savedStory)
       } else {
-        setStoryResult({ slug: savedStory.slug, story: savedStory, error: '' })
+        setStoryResult({
+          slug: savedStory.slug,
+          story: savedStory,
+          error: '',
+        })
       }
 
-      await syncWriterStoryTags(savedStory.id, selectedTagIds)
+      await syncWriterStoryTags(savedStory.id, tagIds)
 
       if (isNewStory && targetStatus === 'published') {
         savedStory = await updateWriterStory(savedStory.id, user.id, {
@@ -420,92 +493,207 @@ export function WritingPage() {
           status: 'published',
           coverPath: nextCoverPath,
         })
+
         storySaved = true
         setCreatedStory(savedStory)
       }
 
       if (isNewStory) {
         setCreatedStory(savedStory)
-        setStoryResult({ slug: savedStory.slug, story: savedStory, error: '' })
+
+        setStoryResult({
+          slug: savedStory.slug,
+          story: savedStory,
+          error: '',
+        })
       }
 
-      setCoverPreview('')
       const notice = {
-        type: cleanupNotice ? 'error' : 'success',
-        text: `${targetStatus === 'published' ? 'Your story is published.' : 'Your draft is saved.'}${cleanupNotice}`,
+        type: 'success',
+        text: targetStatus === 'published'
+          ? 'Your story is published.'
+          : 'Your draft is saved.',
       }
-      setSaveMessage(notice)
+
+      lastSavedSignatureRef.current = savedSignature
+      lastAutoAttemptSignatureRef.current = ''
+      setAutoSaveStatus(
+        currentSignatureRef.current === savedSignature ? 'saved' : 'pending',
+      )
+      if (!silent) {
+        setSaveMessage(notice)
+      } else {
+        setSaveMessage(null)
+      }
+
       if (isNewStory) {
         navigate(`/write/${savedStory.slug}`, {
           replace: true,
-          state: { writerNotice: notice },
+          state: silent ? null : { writerNotice: notice },
         })
       }
     } catch (error) {
-      let message = `${errorText(error)}${cleanupNotice}`
-      if (uploadedPath && !coverAttached) {
-        try {
-          await removeWriterCover(uploadedPath)
-        } catch (cleanupError) {
-          message += ` The uploaded cover could not be removed: ${errorText(cleanupError)}`
-        }
-        if (isNewStory && storySaved && savedStory) {
-          setCreatedStory(savedStory)
-        }
-      }
-
+      const message = errorText(error)
+      lastAutoAttemptSignatureRef.current = savedSignature
+      setAutoSaveStatus(
+        currentSignatureRef.current === savedSignature ? 'error' : 'pending',
+      )
       setSaveMessage({
         type: 'error',
         text: storySaved
           ? `Your story record was saved, but the remaining save steps failed: ${message}`
           : message,
       })
+
+      if (isNewStory && storySaved && savedStory) {
+        setCreatedStory(savedStory)
+      }
     } finally {
+      saveInFlightRef.current = false
       setIsSaving(false)
     }
-  }
+  }, [
+    categories,
+    categoryChoices,
+    fields,
+    navigate,
+    selectedCategoryIds,
+    selectedTagIds,
+    slug,
+    story,
+    tags,
+    user.id,
+  ])
+
+  useEffect(() => {
+    if (
+      optionsLoading ||
+      optionsError ||
+      isLoadingStory ||
+      isDeleting ||
+      deletedMessage ||
+      currentSignature === lastSavedSignatureRef.current ||
+      currentSignature === lastAutoAttemptSignatureRef.current
+    ) {
+      return undefined
+    }
+
+    if (isSaving) {
+      return undefined
+    }
+
+    if (!fields.title.trim()) {
+      return undefined
+    }
+
+    const timeout = window.setTimeout(() => {
+      if (
+        saveInFlightRef.current ||
+        currentSignatureRef.current !== currentSignature ||
+        currentSignature === lastSavedSignatureRef.current
+      ) {
+        return
+      }
+      lastAutoAttemptSignatureRef.current = currentSignature
+      void handleSave(story?.status === 'published' ? 'published' : 'draft', {
+        silent: true,
+      })
+    }, 1200)
+
+    return () => window.clearTimeout(timeout)
+  }, [
+    currentSignature,
+    deletedMessage,
+    fields.title,
+    handleSave,
+    isDeleting,
+    isLoadingStory,
+    isSaving,
+    optionsError,
+    optionsLoading,
+    story?.status,
+  ])
 
   async function handleDelete() {
-    if (!story || !window.confirm('Delete this story permanently? This cannot be undone.')) {
+    if (
+      !story ||
+      !window.confirm(
+        'Delete this story permanently? This cannot be undone.',
+      )
+    ) {
       return
     }
 
     setIsDeleting(true)
     setSaveMessage(null)
+
     try {
       const cleanupWarning = await deleteWriterStory(story, user.id)
-      setDeletedMessage(cleanupWarning || 'Your story was deleted.')
+
+      setDeletedMessage(
+        cleanupWarning || 'Your story was deleted.',
+      )
     } catch (error) {
-      setSaveMessage({ type: 'error', text: errorText(error) })
+      setSaveMessage({
+        type: 'error',
+        text: errorText(error),
+      })
     } finally {
       setIsDeleting(false)
     }
   }
 
   function startAnotherStory() {
-    if (coverPreviewRef.current) {
-      URL.revokeObjectURL(coverPreviewRef.current)
-      coverPreviewRef.current = ''
-    }
     setCreatedStory(null)
-    setStoryResult({ slug: '', story: null, error: '' })
-    setFields({ title: '', excerpt: '', content: '' })
+
+    setStoryResult({
+      slug: '',
+      story: null,
+      error: '',
+    })
+
+    setFields({
+      title: '',
+      excerpt: '',
+      content: '',
+    })
+
     setSelectedCategoryIds([])
     setSelectedTagIds([])
-    setCoverFile(null)
-    setCoverPreview('')
-    setExistingCoverUrl('')
-    setRemoveCover(false)
+
+    lastSavedSignatureRef.current = writerSignature(
+      { title: '', excerpt: '', content: '' },
+      [],
+      [],
+    )
+    lastAutoAttemptSignatureRef.current = ''
+
     setSaveMessage(null)
     setDeletedMessage('')
     setShowPreview(false)
+    setFocusMode(false)
+    setSubtitleExpanded(false)
+    setCategoryPanelOpen(false)
+    setMoreMenuOpen(false)
+    setMoreMenuView('root')
+    setEditorInstanceVersion((version) => version + 1)
+    setAutoSaveStatus('saved')
   }
 
   if (optionsLoading || isLoadingStory) {
     return (
       <div aria-busy="true" className="auth-loading writing-loading">
-        <LoaderCircle aria-hidden="true" className="auth-loading__icon" size={24} />
-        <span>{isLoadingStory ? 'Opening your draft…' : 'Preparing your writing space…'}</span>
+        <LoaderCircle
+          aria-hidden="true"
+          className="auth-loading__icon"
+          size={24}
+        />
+
+        <span>
+          {isLoadingStory
+            ? 'Opening your draft…'
+            : 'Preparing your writing space…'}
+        </span>
       </div>
     )
   }
@@ -517,9 +705,15 @@ export function WritingPage() {
           <span className="eyebrow__rule" />
           Your writing space
         </p>
+
         <h1>We could not open this story.</h1>
         <p>{storyError}</p>
-        <Link className="button button--outline" onClick={startAnotherStory} to="/write">
+
+        <Link
+          className="button button--outline"
+          onClick={startAnotherStory}
+          to="/write"
+        >
           Start a new story
         </Link>
       </section>
@@ -528,17 +722,27 @@ export function WritingPage() {
 
   if (deletedMessage) {
     return (
-      <section className="writing-state writing-state--success" role="status">
+      <section
+        className="writing-state writing-state--success"
+        role="status"
+      >
         <p className="eyebrow">
           <span className="eyebrow__rule" />
           Your writing space
         </p>
+
         <h1>Your story has been removed.</h1>
         <p>{deletedMessage}</p>
+
         <div className="writing-state__actions">
-          <Link className="button" onClick={startAnotherStory} to="/write">
+          <Link
+            className="button"
+            onClick={startAnotherStory}
+            to="/write"
+          >
             Start another story
           </Link>
+
           <Link className="text-link" to="/explore">
             Explore stories <ArrowUpRight aria-hidden="true" size={15} />
           </Link>
@@ -554,8 +758,10 @@ export function WritingPage() {
           <span className="eyebrow__rule" />
           Your writing space
         </p>
+
         <h1>Writing options are unavailable.</h1>
         <p>{optionsError}</p>
+
         <button
           className="button button--outline"
           onClick={() => setOptionsAttempt((attempt) => attempt + 1)}
@@ -570,321 +776,510 @@ export function WritingPage() {
   const published = story?.status === 'published'
 
   return (
-    <section className="writing-page">
-      <header className="writing-page__intro">
-        <p className="eyebrow">
-          <span className="eyebrow__rule" />
-          A room of your own
-        </p>
-        <h1>{story ? 'Keep shaping your story.' : 'Make room for your story.'}</h1>
-        <p>
-          Take your time. Save a draft when you need a pause, or preview your words before
-          sharing them with the community.
-        </p>
-        {story && (
-          <div className="writing-page__status">
-            <span className={`writing-status${published ? ' writing-status--published' : ''}`}>
-              {published ? 'Published' : 'Draft'}
-            </span>
-            {story.updated_at && <span>Last saved {formatDate(story.updated_at)}</span>}
-          </div>
-        )}
-      </header>
+    <section className={`writing-page${focusMode ? ' writing-page--focus' : ''}`}>
+      <header aria-label="Story editor navigation" className="writer-topbar">
+        <Link aria-label="Story Sphere home" className="writer-topbar__brand" to="/">
+          <BrandMark />
+        </Link>
 
-      <div className="writing-layout">
-        <div className="writing-main">
-          <div aria-label="Writing mode" className="writing-mode">
-            <button
-              aria-pressed={!showPreview}
-              className={!showPreview ? 'writing-mode__active' : ''}
-              onClick={() => setShowPreview(false)}
-              type="button"
-            >
-              <BookOpen aria-hidden="true" size={16} />
-              Write
-            </button>
-            <button
-              aria-pressed={showPreview}
-              className={showPreview ? 'writing-mode__active' : ''}
-              onClick={() => setShowPreview(true)}
-              type="button"
-            >
-              <Eye aria-hidden="true" size={16} />
-              Preview
-            </button>
-          </div>
-
-          {showPreview ? (
-            <article aria-label="Story preview" className="writing-preview">
-              <div className="writing-preview__cover">
-                <WritingCover key={coverUrl || 'no-cover'} title={fields.title} url={coverUrl} />
-              </div>
-              {selectedCategoryIds.length > 0 && (
-                <div className="writing-preview__categories">
-                  {selectedCategoryIds.map((categoryId) => (
-                    <span className="writing-preview__category" key={categoryId}>
-                      {categoryChoices.find((category) => category.id === categoryId)?.name ||
-                        'Unavailable category'}
-                    </span>
-                  ))}
-                </div>
-              )}
-              <h2>{fields.title || 'Untitled story'}</h2>
-              {fields.excerpt && <p className="writing-preview__excerpt">{fields.excerpt}</p>}
-              <div className="writing-preview__meta">
-                {user.user_metadata?.full_name || 'Your name'}
-                {story?.published_at && ` · ${formatDate(story.published_at)}`}
-                {` · ${Math.max(1, Math.ceil(wordTotal / 220))} min read`}
-              </div>
-              {fields.content ? (
-                <div className="writing-preview__content">{fields.content}</div>
-              ) : (
-                <p className="writing-preview__empty">Your story text will appear here.</p>
-              )}
-              {selectedTagIds.length > 0 && (
-                <ul aria-label="Selected story tags" className="writing-preview__tags">
-                  {tags
-                    .filter((tag) => selectedTagIds.includes(tag.id))
-                    .map((tag) => (
-                      <li key={tag.id}>#{tag.name}</li>
-                    ))}
-                </ul>
-              )}
-            </article>
+        <div
+          aria-live="polite"
+          className={`writer-topbar__save writer-topbar__save--${autoSaveStatus}`}
+          role="status"
+        >
+          {autoSaveStatus === 'saving' ? (
+            <LoaderCircle aria-hidden="true" className="auth-loading__icon" size={15} />
+          ) : autoSaveStatus === 'pending' || autoSaveStatus === 'idle' ? (
+            <Clock3 aria-hidden="true" size={15} />
           ) : (
-            <form
-              className="writing-editor"
-              onSubmit={(event) => event.preventDefault()}
-            >
-              <fieldset className="writing-editor__fieldset" disabled={isSaving}>
-                <div className="writing-editor__fields">
-                <div className="form-field">
-                  <label htmlFor="story-title">Story title</label>
-                  <input
-                    autoComplete="off"
-                    id="story-title"
-                    maxLength={160}
-                    onChange={(event) => updateField('title', event.target.value)}
-                    placeholder="Give your story a name"
-                    value={fields.title}
-                  />
-                  <span className="form-field__hint">{fields.title.length}/160</span>
-                </div>
-
-                <div className="form-field">
-                  <label htmlFor="story-excerpt">Short description</label>
-                  <textarea
-                    id="story-excerpt"
-                    maxLength={500}
-                    onChange={(event) => updateField('excerpt', event.target.value)}
-                    placeholder="A few inviting lines to help readers find your story"
-                    rows={3}
-                    value={fields.excerpt}
-                  />
-                  <span className="form-field__hint">{fields.excerpt.length}/500</span>
-                </div>
-
-                <fieldset className="writing-tags writing-categories">
-                  <legend>Categories</legend>
-                  <p>Select any categories that fit your story.</p>
-                  <div className="writing-tags__list">
-                    {categoryChoices.map((category) => (
-                      <label
-                        className={`writing-tag${selectedCategoryIds.includes(category.id) ? ' writing-tag--selected' : ''}`}
-                        key={category.id}
-                      >
-                        <input
-                          checked={selectedCategoryIds.includes(category.id)}
-                          onChange={() => toggleCategory(category.id)}
-                          type="checkbox"
-                        />
-                        {category.name}
-                        {!category.is_active && (
-                          <span className="writing-category-inactive">Inactive</span>
-                        )}
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-
-                {tags.length > 0 && (
-                  <fieldset className="writing-tags">
-                    <legend>Tags</legend>
-                    <p>Choose a few words that help readers discover this story.</p>
-                    <div className="writing-tags__list">
-                      {tags.map((tag) => (
-                        <label
-                          className={`writing-tag${selectedTagIds.includes(tag.id) ? ' writing-tag--selected' : ''}`}
-                          key={tag.id}
-                        >
-                          <input
-                            checked={selectedTagIds.includes(tag.id)}
-                            onChange={() => toggleTag(tag.id)}
-                            type="checkbox"
-                          />
-                          {tag.name}
-                        </label>
-                      ))}
-                    </div>
-                  </fieldset>
-                )}
-
-                <div className="form-field">
-                  <label htmlFor="story-content">Your story</label>
-                  <textarea
-                    className="writing-editor__content"
-                    id="story-content"
-                    onChange={(event) => updateField('content', event.target.value)}
-                    placeholder="Begin wherever the story begins..."
-                    rows={20}
-                    value={fields.content}
-                  />
-                  <span className="form-field__hint">{wordTotal} words</span>
-                </div>
-
-                <div className="form-field">
-                  <label htmlFor="story-cover">Cover image</label>
-                  <input
-                    accept="image/avif,image/jpeg,image/png,image/webp"
-                    className="visually-hidden"
-                    id="story-cover"
-                    onChange={handleCoverChange}
-                    type="file"
-                  />
-                  <label className="upload-control" htmlFor="story-cover">
-                    <ImagePlus aria-hidden="true" size={17} />
-                    <span>
-                      {coverFile
-                        ? slugFromFileName(coverFile.name)
-                        : existingCoverUrl && !removeCover
-                          ? 'Replace cover image'
-                          : 'Choose a cover image'}
-                    </span>
-                    <span className="upload-control__hint">Max 5 MB</span>
-                  </label>
-                  {story?.cover_error && (
-                    <span className="form-field__hint" role="status">
-                      The saved cover could not be previewed: {story.cover_error}
-                    </span>
-                  )}
-                  {coverUrl && (
-                    <div className="writing-cover-preview">
-                      <WritingCover
-                        compact
-                        key={coverUrl}
-                        title={fields.title}
-                        url={coverUrl}
-                      />
-                      <button
-                        aria-label="Remove cover image"
-                        className="writing-cover-preview__remove"
-                        onClick={() => {
-                          if (coverPreviewRef.current) {
-                            URL.revokeObjectURL(coverPreviewRef.current)
-                            coverPreviewRef.current = ''
-                          }
-                          setCoverPreview('')
-                          setCoverFile(null)
-                          setRemoveCover(true)
-                        }}
-                        type="button"
-                      >
-                        <X aria-hidden="true" size={15} />
-                        Remove cover
-                      </button>
-                    </div>
-                  )}
-                  {!coverUrl && story?.cover_path && !removeCover && (
-                    <button
-                      className="writing-cover-preview__remove"
-                      onClick={() => setRemoveCover(true)}
-                      type="button"
-                    >
-                      <X aria-hidden="true" size={15} />
-                      Remove saved cover
-                    </button>
-                  )}
-                  {removeCover && (
-                    <p className="form-field__hint">The current cover will be removed when you save.</p>
-                  )}
-                </div>
-                </div>
-              </fieldset>
-            </form>
+            <Check aria-hidden="true" size={15} />
           )}
+          {autoSaveStatus === 'saved'
+            ? 'Saved'
+            : autoSaveStatus === 'pending'
+              ? 'Unsaved changes'
+              : autoSaveStatus === 'saving'
+                ? 'Saving...'
+                : autoSaveStatus === 'error'
+                  ? 'Save failed'
+                  : 'Add a title to save'}
         </div>
 
-        <aside aria-label="Publishing controls" className="writing-sidebar">
-          <div className="writing-publish-card">
-            <p className="eyebrow">
-              <span className="eyebrow__rule" />
-              {published ? 'Your published story' : 'Your story, your pace'}
-            </p>
-            <h2>{published ? 'Ready for another edit?' : 'Save your progress'}</h2>
-            <p>
-              {published
-                ? 'Your published story is visible to the community. Save your changes when you are ready.'
-                : 'Drafts are private to you. Publish when the story feels ready to be read.'}
-            </p>
-            <div className="writing-publish-card__stats">
-              <span>{wordTotal} words</span>
-              <span>{Math.max(1, Math.ceil(wordTotal / 220))} min read</span>
-            </div>
+        <div className="writer-topbar__actions">
+          <div className="writer-topbar__history" aria-label="History">
             <button
-              className="button button--outline writing-publish-card__button"
+              aria-label="Undo"
+              className="writer-topbar__icon"
+              onClick={() => editorRef.current?.chain().focus().undo().run()}
+              title="Undo"
+              type="button"
+            >
+              <Undo2 aria-hidden="true" size={17} />
+            </button>
+            <button
+              aria-label="Redo"
+              className="writer-topbar__icon"
+              onClick={() => editorRef.current?.chain().focus().redo().run()}
+              title="Redo"
+              type="button"
+            >
+              <Redo2 aria-hidden="true" size={17} />
+            </button>
+          </div>
+          <button
+            aria-label={focusMode ? 'Exit focus mode' : 'Focus mode'}
+            aria-pressed={focusMode}
+            className={`writer-topbar__icon${focusMode ? ' is-active' : ''}`}
+            onClick={() => setFocusMode((active) => !active)}
+            title={focusMode ? 'Exit focus mode' : 'Focus mode'}
+            type="button"
+          >
+            <Focus aria-hidden="true" size={17} />
+          </button>
+          <button
+            aria-pressed={showPreview}
+            className={`writer-topbar__preview${showPreview ? ' is-active' : ''}`}
+            onClick={() => setShowPreview((preview) => !preview)}
+            type="button"
+          >
+            <Eye aria-hidden="true" size={16} />
+            {showPreview ? 'Write' : 'Preview'}
+          </button>
+
+          <div className="writer-menu" ref={moreMenuRef}>
+            <button
+              aria-label="More story settings"
+              aria-expanded={moreMenuOpen}
+              aria-haspopup="dialog"
+              className={`writer-topbar__icon${moreMenuOpen ? ' is-active' : ''}`}
+              onClick={() => {
+                setMoreMenuOpen((open) => !open)
+                setMoreMenuView('root')
+              }}
+              title="More story settings"
+              type="button"
+            >
+              <MoreHorizontal aria-hidden="true" size={19} />
+            </button>
+            {moreMenuOpen && (
+              <div
+                aria-label="Story settings"
+                className="writer-menu__popover"
+                role="dialog"
+              >
+                {moreMenuView === 'root' ? (
+                  <div className="writer-menu__items">
+                    <button
+                      onClick={() => setMoreMenuView('tags')}
+                      type="button"
+                    >
+                      <Tag aria-hidden="true" size={16} />
+                      <span>Story tags</span>
+                      {selectedTagIds.length > 0 && (
+                        <span className="writing-editor__count">
+                          {selectedTagIds.length}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      onClick={() => setMoreMenuView('visibility')}
+                      type="button"
+                    >
+                      <Globe2 aria-hidden="true" size={16} />
+                      <span>Visibility settings</span>
+                    </button>
+                    <button
+                      className="writer-menu__delete"
+                      disabled={!story || isDeleting || isSaving}
+                      onClick={() => {
+                        setMoreMenuOpen(false)
+                        void handleDelete()
+                      }}
+                      type="button"
+                    >
+                      {isDeleting ? (
+                        <LoaderCircle
+                          aria-hidden="true"
+                          className="auth-loading__icon"
+                          size={16}
+                        />
+                      ) : (
+                        <Trash2 aria-hidden="true" size={16} />
+                      )}
+                      <span>Delete story</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="writer-menu__heading">
+                      <button
+                        aria-label="Back to story settings"
+                        onClick={() => setMoreMenuView('root')}
+                        type="button"
+                      >
+                        <ArrowLeft aria-hidden="true" size={15} />
+                      </button>
+                      <strong>
+                        {moreMenuView === 'tags' ? 'Story tags' : 'Visibility'}
+                      </strong>
+                    </div>
+                    {moreMenuView === 'tags' ? (
+                      <fieldset className="writing-tags writer-menu__tags">
+                        <legend className="visually-hidden">Story tags</legend>
+                        {tags.length > 0 ? (
+                          <div className="writing-tags__list">
+                            {tags.map((tag) => (
+                              <label
+                                className={`writing-tag${
+                                  selectedTagIds.includes(tag.id)
+                                    ? ' writing-tag--selected'
+                                    : ''
+                                }`}
+                                key={tag.id}
+                              >
+                                <input
+                                  checked={selectedTagIds.includes(tag.id)}
+                                  onChange={() => toggleTag(tag.id)}
+                                  type="checkbox"
+                                />
+                                {tag.name}
+                              </label>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="writing-settings__empty">
+                            No tags are currently available.
+                          </span>
+                        )}
+                      </fieldset>
+                    ) : (
+                      <div className="writer-menu__visibility">
+                        <span className="writing-settings__label">Current status</span>
+                        <strong>{published ? 'Published' : 'Draft'}</strong>
+                        <p>
+                          {published
+                            ? 'This story is visible to the community.'
+                            : 'Drafts are private until you publish.'}
+                        </p>
+                        {published && (
+                          <button
+                            className="writing-settings__action"
+                            disabled={!canSave}
+                            onClick={() => {
+                              setMoreMenuOpen(false)
+                              void handleSave('draft')
+                            }}
+                            type="button"
+                          >
+                            Save as draft
+                          </button>
+                        )}
+                        {published && (
+                          <Link
+                            className="writing-settings__link"
+                            to={`/story/${story.slug}`}
+                          >
+                            View published story
+                            <ArrowUpRight aria-hidden="true" size={14} />
+                          </Link>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="writer-topbar__publish-actions">
+            <button
+              className="writer-topbar__draft"
               disabled={!canSave}
               onClick={() => handleSave('draft')}
               type="button"
             >
-              <Save aria-hidden="true" size={16} />
-              {published ? 'Move to draft' : 'Save draft'}
+              <Save aria-hidden="true" size={15} />
+              Save as draft
             </button>
             <button
-              className="button writing-publish-card__button"
+              className="button button--small writer-topbar__publish"
               disabled={!canSave}
               onClick={() => handleSave('published')}
               type="button"
             >
               <Send aria-hidden="true" size={15} />
-              {published ? 'Save changes' : 'Publish story'}
+              {published ? 'Publish changes' : 'Publish'}
             </button>
-            {story?.status === 'published' && (
-              <Link className="text-link writing-publish-card__view" to={`/story/${story.slug}`}>
-                View published story <ArrowUpRight aria-hidden="true" size={15} />
-              </Link>
-            )}
           </div>
+        </div>
+      </header>
 
-          {saveMessage && (
-            <div
-              className={`form-message${saveMessage.type === 'error' ? ' form-message--error' : ' form-message--success'}`}
-              role={saveMessage.type === 'error' ? 'alert' : 'status'}
-            >
-              {saveMessage.type === 'success' && <Check aria-hidden="true" size={16} />}
-              {saveMessage.text}
+      <div className="writing-canvas">
+        <article
+          aria-label="Story preview"
+          className="writing-preview"
+          hidden={!showPreview}
+        >
+            {selectedCategoryIds.length > 0 && (
+              <div className="writing-preview__categories">
+                {selectedCategoryIds.map((categoryId) => (
+                  <span className="writing-preview__category" key={categoryId}>
+                    {categoryChoices.find((category) => category.id === categoryId)?.name ||
+                      'Unavailable category'}
+                  </span>
+                ))}
+              </div>
+            )}
+            <h1>{fields.title || 'Untitled story'}</h1>
+            {fields.excerpt && (
+              <p className="writing-preview__excerpt">{fields.excerpt}</p>
+            )}
+            <div className="writing-preview__meta">
+              {user.user_metadata?.full_name || 'Your name'}
+              {story?.published_at && ` · ${formatDate(story.published_at)}`}
+              {` · ${Math.max(1, Math.ceil(wordTotal / 220))} min read`}
+            </div>
+            {fields.content ? (
+              <div
+                className="writing-preview__content"
+                dangerouslySetInnerHTML={{ __html: prepareStoryHtml(fields.content) }}
+              />
+            ) : (
+              <p className="writing-preview__empty">Your story text will appear here.</p>
+            )}
+            {selectedTagIds.length > 0 && (
+              <ul aria-label="Selected story tags" className="writing-preview__tags">
+                {tags
+                  .filter((tag) => selectedTagIds.includes(tag.id))
+                  .map((tag) => <li key={tag.id}>#{tag.name}</li>)}
+              </ul>
+            )}
+        </article>
+
+        <form
+          className="writing-editor"
+          hidden={showPreview}
+          onSubmit={(event) => event.preventDefault()}
+        >
+            <div className="writing-editor__fields">
+                <section className="writing-details" aria-label="Story details">
+                  <p className="writing-details__eyebrow">
+                    {published ? 'Published story' : 'New story'}
+                  </p>
+                  <div className="form-field writing-details__title">
+                    <label className="visually-hidden" htmlFor="story-title">
+                      Story title
+                    </label>
+                    <input
+                      autoComplete="off"
+                      id="story-title"
+                      maxLength={160}
+                      onChange={(event) => updateField('title', event.target.value)}
+                      placeholder="Title"
+                      value={fields.title}
+                    />
+                    <span className="form-field__hint">{fields.title.length}/160</span>
+                  </div>
+                  {subtitleExpanded ? (
+                    <div className="writing-editor__subtitle">
+                      <div className="form-field writing-details__description">
+                        <label className="visually-hidden" htmlFor="story-excerpt">
+                          Short description
+                        </label>
+                        <textarea
+                          aria-label="Story subtitle"
+                          id="story-excerpt"
+                          maxLength={500}
+                          onChange={(event) => updateField('excerpt', event.target.value)}
+                          placeholder="Add a short subtitle"
+                          rows={2}
+                          value={fields.excerpt}
+                        />
+                        <span className="form-field__hint">
+                          {fields.excerpt.length}/500
+                        </span>
+                      </div>
+                      <button
+                        aria-label="Hide subtitle field"
+                        className="writing-editor__subtitle-close"
+                        onClick={() => setSubtitleExpanded(false)}
+                        type="button"
+                      >
+                        <X aria-hidden="true" size={16} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      className="writing-editor__add-subtitle"
+                      onClick={() => setSubtitleExpanded(true)}
+                      type="button"
+                    >
+                      <span aria-hidden="true">
+                        {fields.excerpt ? <PencilLine size={13} /> : '+'}
+                      </span>
+                      {fields.excerpt ? 'Edit subtitle' : 'Add a subtitle'}
+                    </button>
+                  )}
+
+                  <div className="writing-editor__story-tools">
+                    <button
+                      aria-expanded={categoryPanelOpen}
+                      aria-controls="story-categories-panel"
+                      className={`writing-editor__panel-trigger${
+                        categoryPanelOpen ? ' is-open' : ''
+                      }`}
+                      onClick={() => {
+                        setCategoryPanelOpen((open) => !open)
+                      }}
+                      type="button"
+                    >
+                      <Tag aria-hidden="true" size={15} />
+                      Add categories
+                      {selectedCategoryIds.length > 0 && (
+                        <span className="writing-editor__count">
+                          {selectedCategoryIds.length}
+                        </span>
+                      )}
+                      <ChevronDown
+                        aria-hidden="true"
+                        className="writing-editor__chevron"
+                        size={15}
+                      />
+                    </button>
+                  </div>
+
+                  {selectedCategoryIds.length > 0 && (
+                    <div
+                      aria-label="Selected categories"
+                      className="writing-editor__selected-categories"
+                    >
+                      {selectedCategoryIds.map((categoryId) => {
+                        const category = categoryChoices.find(
+                          (choice) => choice.id === categoryId,
+                        )
+                        if (!category) return null
+
+                        return (
+                          <span className="writing-editor__category-chip" key={categoryId}>
+                            {category.name}
+                            <button
+                              aria-label={`Remove ${category.name} category`}
+                              onClick={() => toggleCategory(categoryId)}
+                              type="button"
+                            >
+                              <X aria-hidden="true" size={13} />
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  <div
+                    id="story-categories-panel"
+                    aria-hidden={!categoryPanelOpen}
+                    className={`writing-disclosure writing-disclosure--categories${
+                      categoryPanelOpen ? ' is-open' : ''
+                    }`}
+                    inert={!categoryPanelOpen}
+                  >
+                    <div className="writing-disclosure__inner">
+                      <fieldset className="writing-tags writing-categories">
+                        <legend>Choose categories</legend>
+                        <p>Select any categories that fit your story.</p>
+                        <div className="writing-tags__list">
+                          {categoryChoices.map((category) => (
+                            <label
+                              className={`writing-tag${
+                                selectedCategoryIds.includes(category.id)
+                                  ? ' writing-tag--selected'
+                                  : ''
+                              }`}
+                              key={category.id}
+                            >
+                              <input
+                                checked={selectedCategoryIds.includes(category.id)}
+                                onChange={() => toggleCategory(category.id)}
+                                type="checkbox"
+                              />
+                              {category.name}
+                              {!category.is_active && (
+                                <span className="writing-category-inactive">
+                                  Inactive
+                                </span>
+                              )}
+                            </label>
+                          ))}
+                          {categoryChoices.length === 0 && (
+                            <span className="writing-settings__empty">
+                              No categories are currently available.
+                            </span>
+                          )}
+                        </div>
+                        <div className="writing-categories__footer">
+                          <span>{selectedCategoryIds.length} selected</span>
+                          <button
+                            className="writing-categories__done"
+                            onClick={() => setCategoryPanelOpen(false)}
+                            type="button"
+                          >
+                            Done
+                          </button>
+                        </div>
+                      </fieldset>
+                    </div>
+                  </div>
+
+                </section>
+
+                <div className="form-field writing-editor__body">
+                  <div className="writing-editor__body-heading">
+                    <span>Your story</span>
+                    <span>
+                      {wordTotal} words · {Math.max(1, Math.ceil(wordTotal / 220))} min read
+                    </span>
+                  </div>
+                  <RichTextEditor
+                    key={editorInstanceVersion}
+                    content={fields.content}
+                    editorRef={editorRef}
+                    onChange={(value) => updateField('content', value)}
+                    userId={user.id}
+                  />
+                </div>
+            </div>
+        </form>
+
+        {saveMessage && (
+          <div
+            className={`form-message${
+              saveMessage.type === 'error'
+                ? ' form-message--error'
+                : ' form-message--success'
+            } writing-feedback`}
+            role={saveMessage.type === 'error' ? 'alert' : 'status'}
+          >
+            {saveMessage.type === 'success' && <Check aria-hidden="true" size={16} />}
+            {saveMessage.text}
+          </div>
+        )}
+
+        <footer className="writing-footer">
+          {story?.updated_at && (
+            <div className="writing-footer__stats">
+              <span>Last edited {formatDate(story.updated_at)}</span>
             </div>
           )}
-
-          {story && (
-            <button
-              className="writing-delete"
-              disabled={isDeleting || isSaving}
-              onClick={handleDelete}
-              type="button"
+          <div className="writing-footer__actions">
+            <Link
+              className="writing-back-link"
+              to={published ? `/story/${story.slug}` : '/explore'}
             >
-              {isDeleting ? (
-                <LoaderCircle aria-hidden="true" className="auth-loading__icon" size={15} />
-              ) : (
-                <Trash2 aria-hidden="true" size={15} />
-              )}
-              Delete story
-            </button>
-          )}
-          <Link className="writing-back-link" to={story?.status === 'published' ? `/story/${story.slug}` : '/explore'}>
-            <ArrowLeft aria-hidden="true" size={15} />
-            {story?.status === 'published' ? 'Back to story' : 'Back to Explore'}
-          </Link>
-        </aside>
+              <ArrowLeft aria-hidden="true" size={15} />
+              {published ? 'Back to story' : 'Back to Explore'}
+            </Link>
+          </div>
+        </footer>
       </div>
     </section>
   )

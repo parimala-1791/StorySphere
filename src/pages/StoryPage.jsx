@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
+import { prepareStoryHtml } from '../lib/storyContent.js'
 import { ReportControl } from '../components/ReportControl.jsx'
 import { StoryGrid, StoryGridSkeleton } from '../components/StoryCard.jsx'
 import {
@@ -40,7 +41,10 @@ function formatDate(value) {
 }
 
 function readingMinutes(content) {
-  const words = content.trim().split(/\s+/).filter(Boolean).length
+  const plainText = new DOMParser()
+    .parseFromString(prepareStoryHtml(content), 'text/html')
+    .body.textContent.trim()
+  const words = plainText.split(/\s+/).filter(Boolean).length
   return Math.max(1, Math.ceil(words / 220))
 }
 
@@ -554,7 +558,10 @@ export function StoryPage() {
 
       <div className="story-reader__layout">
         <div className="story-reader__main">
-          <div className="story-reader__content">{story.content}</div>
+          <div
+            className="story-reader__content"
+            dangerouslySetInnerHTML={{ __html: prepareStoryHtml(story.content) }}
+          />
           {story.tags.length > 0 && (
             <ul aria-label="Story tags" className="story-reader__tags">
               {story.tags.map((tag) => (
