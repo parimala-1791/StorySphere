@@ -1721,6 +1721,10 @@ main {
   font-size: 13px;
 }
 
+.password-input input::-ms-reveal {
+  display: none;
+}
+
 .form-field__icon {
   flex: 0 0 auto;
   color: #92879c;
